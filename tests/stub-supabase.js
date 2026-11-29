@@ -33,8 +33,11 @@ window.GT_TEST_CREDENTIALS = {
  */
 window.__GT_ROWS__ = window.__GT_ROWS__ || {};
 
+window.__GT_MISSING_TABLES__ = window.__GT_MISSING_TABLES__ || [];
+
 function query(table) {
   var rows = (window.__GT_ROWS__[table] = window.__GT_ROWS__[table] || []);
+  var absent = window.__GT_MISSING_TABLES__.indexOf(table) !== -1;
   var filters = [];
   var pending = null;         // the row(s) an upsert/update just produced
   var orderBy = null, limit = null;
@@ -49,6 +52,10 @@ function query(table) {
   }
 
   function result() {
+    if (absent) {
+      return { data: null, error: { code: 'PGRST205',
+        message: "Could not find the table 'public." + table + "' in the schema cache" } };
+    }
     if (api._error) return { data: null, error: api._error };
     if (pending) return { data: pending, error: null };
     var out = rows.filter(matches);
@@ -74,6 +81,7 @@ function query(table) {
      * that class of bug passing tests again.
      */
     insert: function (row) {
+      if (absent) { pending = null; return api; }
       var clash = rows.filter(function (r) {
         return String(r.user_id) === String(row.user_id) &&
                String(r.name || '').trim().toLowerCase() ===
@@ -94,6 +102,7 @@ function query(table) {
     },
 
     upsert: function (row, opts) {
+      if (absent) { pending = null; return api; }
       var target = opts && opts.onConflict ? String(opts.onConflict) : '';
 
       // gt_clients is unique on lower(btrim(name)), an expression index.
@@ -158,6 +167,11 @@ function query(table) {
     limit: function (n) { limit = n; return api; },
     maybeSingle: async function () {
       var r = result();
+      /* The error has to survive. This used to return `error: null` whatever
+         happened, so a query that failed was indistinguishable from one that
+         matched nothing — which is the one distinction a caller deciding
+         whether a table exists actually needs. */
+      if (r.error) return { data: null, error: r.error };
       var d = Array.isArray(r.data) ? (r.data[0] || null) : r.data;
       return { data: d, error: null };
     },

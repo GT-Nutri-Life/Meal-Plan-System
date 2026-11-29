@@ -57,8 +57,11 @@ body { background: var(--gt-soft,#F1F7F3); }
        box-shadow:0 0 0 2px rgba(74,118,171,.15); color: var(--gt-ink,#22322A); }
 
 .stepbtn { width:26px; height:26px; flex:none; display:inline-flex; align-items:center;
-       justify-content:center; border:1px solid #d5dae3; background: var(--gt-card,#FFFFFF); border-radius:5px;
-       color:#475569; font-weight:700; font-size:15px; line-height:1; user-select:none; }
+       justify-content:center; border:1px solid var(--gt-border,#d5dae3); background: var(--gt-card,#FFFFFF); border-radius:5px;
+       /* The glyph was a fixed slate-600 while the card under it follows the
+          theme, so in dark the + and - on every row of the exchange table sat
+          at about 1.9:1 — the controls for the table, not quite visible. */
+       color: var(--gt-ink,#475569); font-weight:700; font-size:15px; line-height:1; user-select:none; }
 .stepbtn:hover { background:#f1f5f9; border-color:#b6bfcc; color: var(--gt-ink,#22322A); }
 .stepbtn:active { transform:translateY(1px); }
 
@@ -226,6 +229,7 @@ body { background: var(--gt-soft,#F1F7F3); }
 </style>
 <script src="../../assets/gt-theme-boot.js"></script>
 <script src="../../assets/gt-export-light.js" defer></script>
+<script src="../../assets/gt-draft.js" defer></script>
 <link rel="stylesheet" href="../../assets/tailwind.css">
 <link rel="stylesheet" href="../../assets/gt-theme.css">
 </head>
@@ -256,6 +260,8 @@ body { background: var(--gt-soft,#F1F7F3); }
 
     <button id="btnSample" class="btn btn-ghost">Load sample</button>
     <button id="btnReset"  class="btn btn-ghost">Clear form</button>
+    <button id="btnDraftClear" class="btn btn-ghost">Forget saved</button>
+    <span id="draftState" class="hidden self-center text-[12px] text-slate-600" role="status" aria-live="polite"></span>
     <button id="btnCols"   class="btn btn-ghost md:hidden">All columns</button>
     <button id="btnExcel"  class="btn btn-green">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
@@ -1072,6 +1078,7 @@ function loadSample() {
   $("energyReq").value = 1430;
   $("reqCho").value = 50; $("reqPro").value = 20; $("reqFat").value = 30;
   renderTable();
+  draftChanged();
   toast("Sample assessment loaded");
 }
 
@@ -1083,6 +1090,7 @@ function clearForm() {
   $("pDate").value = new Date().toISOString().slice(0,10);
   $("reqCho").value = 50; $("reqPro").value = 20; $("reqFat").value = 30;
   renderTable();
+  draftChanged();
   toast("Form cleared");
 }
 
@@ -1107,7 +1115,7 @@ $("foodBody").addEventListener("click", (e) => {
     const i = Number(del.dataset.del);
     const name = items[i].name || "this food group";
     if (items.length === 1) { toast("At least one food group is required"); return; }
-    if (confirm(`Remove "${name}" from the table?`)) { items.splice(i, 1); renderTable(); toast("Food group removed"); }
+    if (confirm(`Remove "${name}" from the table?`)) { items.splice(i, 1); renderTable(); draftChanged(); toast("Food group removed"); }
     return;
   }
   const step = e.target.closest("[data-step]");
@@ -1123,6 +1131,7 @@ $("foodBody").addEventListener("click", (e) => {
 $("btnAddItem").addEventListener("click", () => {
   items.push({ name:"New food group", cho:0, pro:0, fat:0, kcal:0, x:0 });
   renderTable();
+  draftChanged();
   const last = document.querySelector(`.nm[data-i="${items.length-1}"]`);
   if (last) { last.scrollIntoView({ block:"center", behavior:"smooth" }); last.focus(); last.select(); }
   toast("Food group added — name it and set its base values");
@@ -1132,6 +1141,7 @@ $("btnRestore").addEventListener("click", () => {
   if (!confirm("Restore the default 17 food groups? Exchange numbers will be reset.")) return;
   items = DEFAULT_FOODS.map(f => ({ ...f, x: 0 }));
   renderTable();
+  draftChanged();
   toast("Default food list restored");
 });
 
@@ -1159,6 +1169,119 @@ window.addEventListener("keydown", (e) => {
 });
 
 recalc();
+
+/* ═══════════ Where I left off ═══════════
+   Everything on this page — the patient block, the prescription, the notes
+   and above all the exchange table — is lost on a refresh unless something
+   keeps it. The shared clinical record cannot: it carries a patient between
+   subsystems, and the exchange allocation belongs to this tool alone.
+
+   assets/gt-draft.js keeps it instead, in this browser straight away and
+   under the signed-in account when the table in docs/supabase-schema.sql
+   exists, so the assessment is still here tomorrow and on another machine. */
+const DRAFT_FIELDS = ["pName","pId","pAge","pSex","pDate","pWard","pHeight",
+                      "pWeight","pDietitian","energyReq","reqCho","reqPro","reqFat","notes"];
+
+/* gt-draft.js is deferred, so it is not on window while this script is being
+   parsed; deferred scripts have all run by DOMContentLoaded. `draft` is
+   assigned there, and everything that uses it is an event handler or runs
+   later still. */
+let draft = null;
+
+function attachDraft() {
+  draft = window.GTDraft && window.GTDraft.attach({
+  tool: "dietary-nutrition-assessment",
+  capture() {
+    const fields = {};
+    DRAFT_FIELDS.forEach(id => { const el = $(id); if (el) fields[id] = el.value; });
+    return {
+      fields,
+      /* The whole row, not just the exchange count: the clinician can rename
+         a food group and edit its macros, and a restore that kept only the
+         numbers would put them against the wrong foods. */
+      items: items.map(f => ({ name:f.name, cho:f.cho, pro:f.pro, fat:f.fat, kcal:f.kcal, x:f.x })),
+      compact: document.body.classList.contains("compact")
+    };
+  },
+  restore(state) {
+    if (!state) return;
+    if (state.fields) {
+      Object.keys(state.fields).forEach(id => {
+        const el = $(id);
+        if (el && state.fields[id] != null) el.value = state.fields[id];
+      });
+    }
+    if (Array.isArray(state.items) && state.items.length) {
+      items = state.items.map(f => ({
+        name: String(f.name == null ? "" : f.name),
+        cho: +f.cho || 0, pro: +f.pro || 0, fat: +f.fat || 0, kcal: +f.kcal || 0,
+        x: +f.x || 0
+      }));
+      renderTable();
+    }
+    if (state.compact) {
+      document.body.classList.add("compact");
+      $("btnCols").textContent = "All columns";
+      $("miniTotals").classList.remove("hidden");
+    }
+    recalc();
+  }
+  });
+
+  if (!draft) {
+    /* No draft layer: the button would be a lie. */
+    const btn = $("btnDraftClear");
+    if (btn) btn.classList.add("hidden");
+    return;
+  }
+
+  const banner = $("draftState");
+  const show = (env, why) => {
+    if (!banner) return;
+    if (!env) { banner.textContent = ""; banner.classList.add("hidden"); return; }
+    if (why === "restored-cloud") {
+      banner.textContent = "Restored from your account";
+      banner.classList.remove("hidden");
+      return;
+    }
+    const when = new Date(env.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    /* Say which, because they mean different things to the clinician: one
+       follows them to the next machine, the other does not. */
+    banner.textContent = window.GTDraft.cloudAvailable()
+      ? "Saved " + when
+      : "Saved " + when + " (this browser)";
+    banner.classList.remove("hidden");
+  };
+  draft.onSave(show);
+  if (draft.restoredFrom()) {
+    banner && (banner.textContent = draft.restoredFrom() === "cloud"
+      ? "Restored from your account"
+      : "Restored where you left off");
+    banner && banner.classList.remove("hidden");
+  }
+
+  $("btnDraftClear").addEventListener("click", () => {
+    if (!confirm("Forget the saved assessment and start a blank one?")) return;
+    /* Blank the form first, then forget. clearForm() fires the input events
+       the draft layer listens for, so forgetting first just let that pending
+       save write an empty draft straight back; clear() cancels it instead. */
+    clearForm();
+    draft.clear();
+    toast("Saved assessment cleared");
+  });
+}
+
+/* Typing reaches the draft layer through its own document listener. Adding or
+   removing a food group, restoring the defaults, loading the sample and
+   clearing the form change the assessment without any input event, so those
+   say so themselves. */
+function draftChanged() { if (draft) draft.touch(); }
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", attachDraft);
+} else {
+  attachDraft();
+}
 </script>
 <script src="../../assets/gt-switcher.js" defer></script>
 <script src="../../assets/gt-chrome.js" defer></script>

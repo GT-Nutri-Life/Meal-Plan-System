@@ -401,6 +401,44 @@ created it.
 
 Clear it from the record bar on the portal, or from the switcher, at any time.
 
+### Where I left off
+
+The record carries a *patient* between subsystems. A tool's own working state
+is a different thing: the Dietary Nutrition Assessment's exchange table — which
+foods, how many exchanges of each, their edited macros — is the substance of
+that assessment and means nothing to any other tool, so it was never in the
+record and a refresh lost it.
+
+`assets/gt-draft.js` keeps it instead. A tool registers what to save and how to
+put it back:
+
+```js
+GTDraft.attach({
+  tool: 'dietary-nutrition-assessment',
+  capture() { return { /* anything JSON-able */ }; },
+  restore(state) { /* put it back */ }
+});
+```
+
+It then saves itself, debounced, on any input or change the page fires —
+`localStorage` immediately, and the `gt_tool_drafts` table under the signed-in
+account a couple of seconds later. On return the newer of the two is restored,
+so an assessment started on the clinic machine can be finished at home.
+
+Two rules it keeps, because the failure modes are not symmetrical:
+
+- **A copy from elsewhere never lands on someone who is already typing.** If
+  anything has been entered since the page opened, a newer cloud copy is
+  discarded rather than applied. Being a little out of date on a second
+  machine is an inconvenience; replacing ten minutes of allocation is not.
+- **The cloud half is strictly an upgrade.** With no table, nobody signed in,
+  or the project unreachable, the browser half still does its job and the page
+  says "(this browser)" rather than implying the work has followed the account.
+
+**The table has to be created once.** Run `docs/supabase-schema.sql` in the
+Supabase SQL editor. Until it is, the layer notices it is absent, stops asking
+for it, and everything keeps working locally — so the order does not matter.
+
 ## Keeping up with upstream
 
 The upstream repositories remain the source of truth. Bundled copies are
