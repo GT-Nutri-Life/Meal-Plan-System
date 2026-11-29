@@ -2,7 +2,7 @@
 #
 # Wire the shared layer into every bundled subsystem page.
 #
-# Four things get injected, and each has a different correct position:
+# Five things get injected, and each has a different correct position:
 #
 #   assets/gt-theme.css      <head>, last — the pastel skin has to win on
 #                            cascade order over the page's own stylesheet.
@@ -19,6 +19,10 @@
 #                            arrives ready to use. The CDN tag is swapped for a
 #                            three-line stub so the two pages that assign
 #                            `tailwind.config` do not throw.
+#   assets/gt-draft.js       end of <head>. A tool that registers with it
+#                            restores its last state before the page is
+#                            interactive, so nobody watches an empty form
+#                            fill itself in.
 #   assets/gt-chrome.js      before </body> — needs document.body.
 #   assets/gt-switcher.js    before </body>, last, as it always was.
 #
@@ -59,12 +63,13 @@ for file in $(find "$ROOT/apps" -name '*.html' | sort); do
   # is what keeps this idempotent.
   HEAD_BLOCK='<script src="../../assets/gt-theme-boot.js"></script>
 <script src="../../assets/gt-export-light.js" defer></script>
+<script src="../../assets/gt-draft.js" defer></script>
 <link rel="stylesheet" href="../../assets/tailwind.css">
 <link rel="stylesheet" href="../../assets/gt-theme.css">'
 
   before=$(cat "$file")
   stripped=$(printf '%s' "$before" | perl -0777 -pe '
-    s{[ \t]*<script[^>]*src="[^"]*assets/gt-(theme-boot|palette|tailwind|export-light)\.js"[^>]*>\s*</script>\n?}{}gs;
+    s{[ \t]*<script[^>]*src="[^"]*assets/gt-(theme-boot|palette|tailwind|export-light|draft)\.js"[^>]*>\s*</script>\n?}{}gs;
     s{[ \t]*<link[^>]*href="[^"]*assets/(tailwind|gt-theme)\.css"[^>]*>\n?}{}gs;
   ')
   # Herestring, not a pipe. `grep -q` exits at the first match and closes the
