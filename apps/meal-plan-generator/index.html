@@ -748,16 +748,6 @@ window.tailwind = window.tailwind || { config: {} };</script>
                 <div id="authError" style="display:none;" class="items-center gap-2 bg-red-50 text-red-700 text-sm rounded-lg px-3 py-2 mb-3"><i class="fas fa-circle-exclamation shrink-0"></i> <span id="authErrorText"></span></div>
                 <button id="authSubmit" type="submit" class="w-full bg-gradient-to-r from-blue-600 to-green-600 hover:from-blue-700 hover:to-green-700 text-white font-semibold py-3 rounded-lg transition flex items-center justify-center gap-2 shadow-lg hover:shadow-xl"><i class="fas fa-right-to-bracket"></i> Sign In</button>
             
-<div id="draftHistory" class="hidden max-w-5xl mx-auto px-4 pb-6">
-  <div class="bg-white rounded-xl shadow-lg overflow-hidden border border-gray-200">
-    <div class="flex items-center justify-between px-5 py-3 border-b border-gray-200 bg-gray-50">
-      <h2 class="font-bold text-gray-800">Edit history</h2>
-      <button id="btnHistoryClose" type="button" class="text-gray-600 hover:text-gray-900 font-semibold">Close</button>
-    </div>
-    <p class="px-5 pt-3 text-sm text-gray-600">Every version of this plan, newest first. Restoring one keeps what is on screen now as a version of its own, so nothing is lost either way.</p>
-    <ul id="draftHistoryList" class="max-h-80 overflow-y-auto text-sm px-2 py-2"></ul>
-  </div>
-</div>
 </form>
             <p class="text-center text-xs text-gray-400 mt-6"><i class="fas fa-shield-halved"></i> Authorized users only &middot; Secured by Supabase</p>
         </div>
@@ -1933,47 +1923,215 @@ function attachDraft() {
     banner.classList.remove("hidden");
   }
 
-  const panel = document.getElementById("draftHistory");
-  const list = document.getElementById("draftHistoryList");
+  /* ---- version history dialog ---- */
 
-  async function openHistory() {
-    panel.classList.remove("hidden");
-    list.innerHTML = '<li class="px-3 py-2 text-gray-600">Loading\u2026</li>';
-    const all = await draft.revisions();
-    if (!all.length) {
-      list.innerHTML = '<li class="px-3 py-2 text-gray-600">No earlier versions yet.</li>';
+  const panel    = document.getElementById("draftHistory");
+  const list     = document.getElementById("draftHistoryList");
+  const detail   = document.getElementById("draftHistoryDetail");
+  const hint     = document.getElementById("draftHistoryHint");
+  const btnOk    = document.getElementById("btnHistoryRestore");
+  let versions = [], chosen = null, lastFocus = null;
+
+  /*
+   * The parts of a plan worth naming when something changes. A plan is a
+   * nested object and a raw dump of it would be unreadable, so the diff is
+   * over this flat view: the things a clinician would recognise.
+   */
+  function flatten(state) {
+    const out = {};
+    if (!state) return out;
+    const p = state.patient || {}, m = state.measurements || {},
+          mp = state.mealPlan || {}, g = state.guidelines || {};
+    const put = (label, v) => {
+      const s = v === null || v === undefined ? "" : String(v).trim();
+      if (s) out[label] = s;
+    };
+    put("Patient", p.name); put("Registration no.", p.regNo);
+    put("Age", p.age); put("Gender", p.gender);
+    put("Phone", p.phone); put("Email", p.email); put("Address", p.address);
+    put("Next follow-up", p.nextFollowupDate);
+    put("Height", m.height); put("Weight", m.weight); put("Target weight", m.targetWeight);
+    put("Calorie target", mp.calorieTarget); put("Plan duration", mp.planDuration);
+    const meals = mp.meals || {};
+    Object.keys(meals).forEach((k) => {
+      const v = meals[k];
+      const label = k.replace(/Options$/, "").replace(/([A-Z])/g, " $1")
+                     .replace(/^./, (c) => c.toUpperCase());
+      if (Array.isArray(v)) v.filter(Boolean).forEach((x, i) =>
+        put(label + (v.length > 1 ? " " + String.fromCharCode(65 + i) : ""), x));
+      else put(label, v);
+    });
+    put("Water intake", g.waterIntake); put("Exercise", g.exercise);
+    put("Foods to avoid", g.foodsToAvoid); put("Special instructions", g.specialInstructions);
+    return out;
+  }
+
+  const clip = (s) => (s.length > 70 ? s.slice(0, 68) + "\u2026" : s);
+
+  /* What restoring the selected version would actually do to what is on
+     screen. Three buckets, because they read very differently to someone
+     deciding whether to commit to it. */
+  function changesFrom(now, then) {
+    const a = flatten(now), b = flatten(then);
+    const keys = Object.keys(a).concat(Object.keys(b))
+      .filter((k, i, all) => all.indexOf(k) === i);
+    const restored = [], changed = [], removed = [];
+    keys.forEach((k) => {
+      const from = a[k], to = b[k];
+      if (from === to) return;
+      if (!from && to) restored.push({ k, to });
+      else if (from && !to) removed.push({ k, from });
+      else changed.push({ k, from, to });
+    });
+    return { restored, changed, removed };
+  }
+
+  function renderDetail() {
+    if (!chosen) {
+      detail.innerHTML = '<p class="text-gray-500">Select a version on the left to see what it would change.</p>';
+      hint.textContent = "";
+      btnOk.disabled = true;
       return;
     }
+    let now = null;
+    try { now = collectFormData(); } catch (e) {}
+    const d = changesFrom(now, chosen.state);
+    const total = d.restored.length + d.changed.length + d.removed.length;
+
+    const section = (title, rows, render, cls) => rows.length
+      ? '<div class="mb-4"><h3 class="font-semibold ' + cls + ' mb-1">' + title +
+        " (" + rows.length + ')</h3><ul class="space-y-1">' +
+        rows.map(render).join("") + "</ul></div>"
+      : "";
+
+    const esc = (t) => String(t).replace(/[&<>"]/g,
+      (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+    detail.innerHTML =
+      '<p class="text-gray-500 mb-3">Restoring the version from <strong>' +
+        new Date(chosen.at).toLocaleString() + "</strong> would:</p>" +
+      (total === 0
+        ? '<p class="text-gray-600">change nothing \u2014 it matches what is on screen.</p>'
+        : section("Bring back", d.restored,
+            (r) => '<li><span class="text-gray-600">' + esc(r.k) + ":</span> <strong>" +
+                   esc(clip(r.to)) + "</strong></li>", "text-green-700") +
+          section("Change", d.changed,
+            (r) => '<li><span class="text-gray-600">' + esc(r.k) + ":</span> " +
+                   esc(clip(r.from)) + ' <span class="text-gray-400">\u2192</span> <strong>' +
+                   esc(clip(r.to)) + "</strong></li>", "text-blue-700") +
+          /* Named plainly, because this is the half that loses something and
+             the person clicking Restore is entitled to see it first. */
+          section("Clear what is on screen now", d.removed,
+            (r) => '<li><span class="text-gray-600">' + esc(r.k) + ":</span> " +
+                   esc(clip(r.from)) + "</li>", "text-amber-700"));
+
+    hint.textContent = total === 0 ? "No differences"
+      : total + (total === 1 ? " field differs" : " fields differ");
+    btnOk.disabled = false;
+  }
+
+  /*
+   * Why a version exists, in words. These names are internal — "pagehide" is
+   * the browser event that prompted the write — and a person choosing which
+   * version to go back to should not have to know that.
+   */
+  const REASONS = {
+    edit: "while editing",
+    pagehide: "on leaving the page",
+    hidden: "on leaving the page",
+    blur: "on leaving the page",
+    imported: "imported",
+    "restored-revision": "after a restore",
+    "restored-cloud": "from your account",
+    clear: "cleared"
+  };
+  function describe(reason) {
+    if (!reason) return "while editing";
+    if (/^before-/.test(reason)) {
+      const what = reason.slice(7);
+      return "just before " + (what === "clear" ? "clearing" : (REASONS[what] || what));
+    }
+    return REASONS[reason] || reason;
+  }
+
+  function renderList() {
     list.innerHTML = "";
-    all.forEach((r) => {
+    if (!versions.length) {
+      list.innerHTML = '<li class="px-4 py-6 text-gray-500">No earlier versions yet. They appear here as you work.</li>';
+      return;
+    }
+    versions.forEach((r, i) => {
       const li = document.createElement("li");
-      li.className = "flex items-center justify-between gap-3 px-3 py-2 border-b border-gray-100 last:border-0";
-      const label = document.createElement("span");
-      label.className = "text-gray-700";
-      const reason = /^before-/.test(r.reason || "") ? "before " + r.reason.slice(7) : (r.reason || "edit");
-      label.textContent = hhmm(r.at) + " \u00B7 " + r.substance + " entries \u00B7 " + reason +
-                          (r.where === "cloud" ? " \u00B7 account" : "");
+      li.className = "border-b border-gray-100 last:border-0";
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "text-blue-700 hover:text-blue-900 font-semibold";
-      btn.textContent = "Restore";
-      btn.addEventListener("click", async () => {
-        const done = await draft.restoreRevision(r.id);
-        if (done) panel.classList.add("hidden");
-        if (window.Swal) Swal.fire({ icon: done ? "success" : "error",
-          title: done ? "Earlier version restored" : "Could not restore that version",
-          timer: 2000, showConfirmButton: false });
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", "false");
+      btn.className = "w-full text-left px-4 py-3 hover:bg-blue-50 focus:bg-blue-50 focus:outline-none transition";
+      const reason = describe(r.reason);
+      btn.innerHTML =
+        '<span class="block font-semibold text-gray-800">' +
+          new Date(r.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit",
+                                                  second: "2-digit" }) +
+          (i === 0 ? ' <span class="text-xs font-normal text-gray-500">most recent</span>' : "") +
+        "</span>" +
+        '<span class="block text-xs text-gray-500">' + r.substance + " entries \u00b7 " + reason +
+          (r.where === "cloud" ? " \u00b7 account" : "") + "</span>";
+      btn.addEventListener("click", () => {
+        chosen = r;
+        [...list.querySelectorAll("button")].forEach((b) => {
+          b.classList.remove("bg-blue-100", "ring-2", "ring-inset", "ring-blue-500");
+          b.setAttribute("aria-selected", "false");
+        });
+        btn.classList.add("bg-blue-100", "ring-2", "ring-inset", "ring-blue-500");
+        btn.setAttribute("aria-selected", "true");
+        renderDetail();
       });
-      li.appendChild(label); li.appendChild(btn);
+      li.appendChild(btn);
       list.appendChild(li);
     });
   }
 
-  document.getElementById("btnHistory").addEventListener("click", () => {
-    if (panel.classList.contains("hidden")) openHistory();
-    else panel.classList.add("hidden");
+  function closeHistory() {
+    panel.classList.add("hidden");
+    document.body.classList.remove("overflow-hidden");
+    chosen = null;
+    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  }
+
+  async function openHistory() {
+    lastFocus = document.activeElement;
+    chosen = null;
+    panel.classList.remove("hidden");
+    document.body.classList.add("overflow-hidden");
+    list.innerHTML = '<li class="px-4 py-6 text-gray-500">Loading\u2026</li>';
+    renderDetail();
+    versions = await draft.revisions();
+    renderList();
+    document.getElementById("btnHistoryClose").focus();
+  }
+
+  document.getElementById("btnHistory").addEventListener("click", openHistory);
+  document.getElementById("btnHistoryClose").addEventListener("click", closeHistory);
+  document.getElementById("btnHistoryCancel").addEventListener("click", closeHistory);
+  document.getElementById("draftHistoryBackdrop").addEventListener("click", closeHistory);
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !panel.classList.contains("hidden")) closeHistory();
   });
-  document.getElementById("btnHistoryClose").addEventListener("click", () => panel.classList.add("hidden"));
+
+  btnOk.addEventListener("click", async () => {
+    if (!chosen) return;
+    btnOk.disabled = true;
+    const done = await draft.restoreRevision(chosen.id);
+    closeHistory();
+    if (window.Swal) Swal.fire({
+      icon: done ? "success" : "error",
+      title: done ? "Version restored" : "Could not restore that version",
+      text: done ? "What was on screen before is in the history too." : "",
+      timer: 2600, showConfirmButton: false
+    });
+  });
+
   document.getElementById("btnUndo").addEventListener("click", async () => {
     const done = await draft.undo();
     if (window.Swal) Swal.fire({ icon: done ? "success" : "info",
@@ -1987,5 +2145,51 @@ function attachDraft() {
 </script>
 <script src="../../assets/gt-switcher.js" defer></script>
 <script src="../../assets/gt-chrome.js" defer></script>
+<!-- ═══ Version history ═══
+     A dialog rather than a panel in the page: choosing which version of a
+     plan to go back to is a decision that deserves the screen to itself, and
+     it has to be possible to read what a version holds before committing to
+     it. Left as two panes — the versions, and what restoring the selected
+     one would change — so nothing is restored blind. -->
+<div id="draftHistory" class="hidden fixed inset-0 z-[70]" role="dialog" aria-modal="true"
+     aria-labelledby="draftHistoryTitle">
+  <div id="draftHistoryBackdrop" class="absolute inset-0 bg-slate-900/60"></div>
+  <div class="absolute inset-0 flex items-end sm:items-center justify-center p-0 sm:p-6">
+    <div class="relative bg-white w-full sm:max-w-3xl sm:rounded-2xl rounded-t-2xl shadow-2xl
+                flex flex-col max-h-[92vh] sm:max-h-[80vh] overflow-hidden">
+
+      <div class="shrink-0 flex items-start justify-between gap-4 px-5 py-4 border-b border-gray-200">
+        <div>
+          <h2 id="draftHistoryTitle" class="text-lg font-bold text-gray-800">
+            <i class="fas fa-clock-rotate-left text-blue-600"></i> Version history
+          </h2>
+          <p class="text-sm text-gray-600 mt-0.5">
+            Pick a version to see what going back to it would change. What is on screen now
+            is kept as a version of its own, so nothing is lost either way.
+          </p>
+        </div>
+        <button id="btnHistoryClose" type="button" aria-label="Close version history"
+                class="shrink-0 text-gray-400 hover:text-gray-700 text-xl leading-none px-2 py-1">&times;</button>
+      </div>
+
+      <div class="flex-1 min-h-0 grid grid-cols-1 sm:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-gray-200">
+        <ul id="draftHistoryList" class="sm:col-span-2 overflow-y-auto max-h-56 sm:max-h-none text-sm"
+            role="listbox" aria-label="Saved versions"></ul>
+        <div id="draftHistoryDetail" class="sm:col-span-3 overflow-y-auto p-4 text-sm text-gray-700 min-h-[8rem]"></div>
+      </div>
+
+      <div class="shrink-0 flex items-center justify-between gap-3 px-5 py-3 border-t border-gray-200 bg-gray-50">
+        <span id="draftHistoryHint" class="text-xs text-gray-500"></span>
+        <div class="flex gap-2">
+          <button id="btnHistoryCancel" type="button"
+                  class="px-4 py-2 rounded-lg font-semibold text-gray-700 hover:bg-gray-200 transition">Cancel</button>
+          <button id="btnHistoryRestore" type="button" disabled
+                  class="px-4 py-2 rounded-lg font-semibold text-white bg-blue-600 hover:bg-blue-700
+                         disabled:bg-gray-300 disabled:cursor-not-allowed transition">Restore this version</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
 </body>
 </html>

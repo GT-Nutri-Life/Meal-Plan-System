@@ -38,6 +38,19 @@ module.exports = async function run({ newIsolated, B, reporter }) {
   const r = reporter('WHERE I LEFT OFF');
   const { ok } = r;
 
+  /*
+   * The sign-in overlay covers the whole page until the stubbed session
+   * resolves, and until it goes nothing on the page can be clicked. How long
+   * that takes depends on the machine — a fixed wait passed here and timed
+   * out on CI, with the overlay still intercepting the pointer — so wait for
+   * the condition itself.
+   */
+  const ready = (page) => page.waitForFunction(() => {
+    const o = document.getElementById('authOverlay');
+    const gone = !o || getComputedStyle(o).display === 'none';
+    return gone && !!(window.GTDraft && window.GTDraft.current);
+  }, null, { timeout: 20000 });
+
   /** A page with the Supabase stub, optionally primed with extra script. */
   async function open(extra, signedIn) {
     const ctx = await newIsolated({ signedIn: signedIn !== false });
@@ -341,7 +354,7 @@ module.exports = async function run({ newIsolated, B, reporter }) {
     const errs = [];
     page.on('pageerror', (e) => errs.push(String(e.message).split('\n')[0]));
     await page.goto(B + url, { waitUntil: 'load' });
-    await page.waitForTimeout(900);
+    await ready(page);
 
     ok(await page.evaluate(() => !!(window.GTDraft && window.GTDraft.current)),
       `${name}: the plan registers with the draft layer`);
@@ -365,7 +378,15 @@ module.exports = async function run({ newIsolated, B, reporter }) {
       `${name}: the plan is saved as it is typed`);
 
     await page.reload({ waitUntil: 'load' });
-    await page.waitForTimeout(1300);
+    await ready(page);
+    /* And wait for the restore itself to land, in full: the guard turns on
+       how much is already stored, which is not seeded until the draft has
+       been read back. "Above zero" is not enough — it goes true partway
+       through, and the guard then measures the blanking against a draft
+       that is itself still filling in. Wait for everything that was saved. */
+    await page.waitForFunction(
+      (want) => window.GTDraft.current.currentSubstance() >= want,
+      saved.substance, { timeout: 20000 });
     const back = await page.evaluate(() => ({
       name: document.getElementById('patientName').value,
       cal: document.getElementById('calorieTarget').value,
@@ -382,6 +403,22 @@ module.exports = async function run({ newIsolated, B, reporter }) {
     const guard = await page.evaluate(async () => {
       const out = [];
       window.GTDraft.current.onSave((env, why, extra) => out.push({ why, had: extra && extra.had }));
+
+      /*
+       * Let the restore finish saving before touching anything. Its own
+       * write lands a moment after the fields are populated, and reading
+       * the first event that arrives after this point caught that one
+       * instead of the blanking's — the check then reported "saved" and
+       * failed, on alternating pages, having never observed the thing it
+       * is about. Wait for quiet, then start listening properly.
+       */
+      let seen = -1;
+      while (seen !== out.length) {
+        seen = out.length;
+        await new Promise((res) => setTimeout(res, 700));
+      }
+      out.length = 0;
+
       ['patientName', 'patientHeight', 'patientWeight', 'calorieTarget', 'breakfastA']
         .forEach((i) => {
           const e = document.getElementById(i);
@@ -389,16 +426,134 @@ module.exports = async function run({ newIsolated, B, reporter }) {
           e.value = '';
           e.dispatchEvent(new Event('input', { bubbles: true }));
         });
-      await new Promise((res) => setTimeout(res, 900));
+      /* The save is debounced, so wait for it to actually happen rather than
+         for a plausible number of milliseconds: under the full suite the
+         fixed wait expired before the debounce fired and the check failed
+         having observed nothing at all. */
+      const until = Date.now() + 10000;
+      while (!out.length && Date.now() < until) {
+        await new Promise((res) => setTimeout(res, 50));
+      }
       return out;
     });
     ok(guard.some((e) => e.why === 'blocked'),
-      `${name}: a page that comes back blank does not overwrite the plan`);
+      `${name}: a page that comes back blank does not overwrite the plan` +
+      ` (saw: ${guard.map((e) => e.why + (e.had != null ? '/had ' + e.had : '')).join(', ') || 'nothing'})`);
     ok(await page.evaluate(async () => {
       await window.GTDraft.current.undo();
       return document.getElementById('patientName').value;
     }) === 'Mr. S. Fernando', `${name}: and Undo puts it back`);
     ok(errs.length === 0, `${name}: nothing throws${errs.length ? ' -> ' + errs[0] : ''}`);
+    await ctx.close();
+  }
+
+  /* ======================================================================
+   * Choosing which version to go back to.
+   *
+   * A list of timestamps is not a choice anyone can make. The dialog has to
+   * say what restoring a version would actually do to the plan on screen,
+   * including the part that loses something, before it is committed to.
+   * ====================================================================== */
+  {
+    const ctx = await newIsolated({ signedIn: true });
+    const page = await ctx.newPage();
+    const errs = [];
+    page.on('pageerror', (e) => errs.push(String(e.message).split('\n')[0]));
+    await page.goto(B + '/apps/meal-plan-generator/index.html', { waitUntil: 'load' });
+    await ready(page);
+
+    const set = (id, v) => page.evaluate(([i, x]) => {
+      const el = document.getElementById(i);
+      if (!el) return;
+      el.value = x;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    }, [id, v]);
+
+    /* Three versions, spaced so they do not coalesce into one. */
+    await set('patientName', 'Mr. S. Fernando');
+    await page.waitForTimeout(1300);
+    await set('patientHeight', '172');
+    await set('patientWeight', '81');
+    await set('calorieTarget', '1700');
+    await page.waitForTimeout(1300);
+    await set('breakfastA', 'Oats 1/2 cup + milk 200ml');
+    await page.waitForTimeout(1400);
+
+    const dlg = '#draftHistory';
+    ok(await page.evaluate((d) => document.querySelector(d).classList.contains('hidden'), dlg),
+      'the dialog starts closed');
+
+    await page.click('#btnHistory');
+    await page.waitForTimeout(700);
+
+    /* It was first built inside the sign-in overlay, which is display:none
+       once someone is signed in — open, correct, and invisible. */
+    const box = await page.locator('#btnHistoryRestore').boundingBox();
+    ok(box && box.width > 0 && box.height > 0,
+      `the dialog is actually on screen (${box ? Math.round(box.width) + 'x' + Math.round(box.height) : 'not rendered'})`);
+
+    const rows = await page.evaluate(() =>
+      [...document.querySelectorAll('#draftHistoryList button')].map((b) => b.textContent));
+    ok(rows.length >= 2, `it lists the versions (${rows.length})`);
+    ok(rows.every((t) => /\d\d:\d\d:\d\d/.test(t)),
+      'each with its time to the second, so versions a moment apart can be told apart');
+    ok(!rows.some((t) => /pagehide|visibilitychange|restored-revision/.test(t)),
+      `and in words, not internal event names (${rows[rows.length - 1].replace(/\s+/g, ' ').trim()})`);
+
+    ok(await page.evaluate(() => document.getElementById('btnHistoryRestore').disabled),
+      'nothing can be restored until a version is picked');
+
+    /* Pick the oldest: it holds least, so restoring it takes things away. */
+    await page.evaluate(() => {
+      const b = [...document.querySelectorAll('#draftHistoryList button')];
+      b[b.length - 1].click();
+    });
+    await page.waitForTimeout(400);
+
+    ok(!(await page.evaluate(() => document.getElementById('btnHistoryRestore').disabled)),
+      'picking one enables Restore');
+    const detail = await page.evaluate(() =>
+      document.getElementById('draftHistoryDetail').textContent);
+    ok(/Clear what is on screen now/.test(detail),
+      'and the dialog says plainly what would be cleared');
+    ok(/Calorie target/.test(detail) && /1700/.test(detail),
+      'naming the fields and their values, so it is not restored blind');
+    ok(/fields? differ/.test(await page.evaluate(() =>
+      document.getElementById('draftHistoryHint').textContent)), 'with a count of the differences');
+
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    ok(await page.evaluate((d) => document.querySelector(d).classList.contains('hidden'), dlg),
+      'Escape closes it');
+
+    /* And the restore does what the dialog promised. */
+    await page.click('#btnHistory');
+    await page.waitForTimeout(700);
+    await page.evaluate(() => {
+      const b = [...document.querySelectorAll('#draftHistoryList button')];
+      b[b.length - 1].click();
+    });
+    await page.waitForTimeout(300);
+    await page.click('#btnHistoryRestore');
+    await page.waitForTimeout(900);
+    const after = await page.evaluate(() => ({
+      closed: document.getElementById('draftHistory').classList.contains('hidden'),
+      cal: document.getElementById('calorieTarget').value,
+      meal: (document.getElementById('breakfastA') || {}).value
+    }));
+    ok(after.closed, 'restoring closes the dialog');
+    ok(after.cal === '' && after.meal === '',
+      'and clears exactly what it said it would');
+
+    /* Nothing is lost by going back: the state before the restore is itself
+       a version now. */
+    const regained = await page.evaluate(async () => {
+      const all = await window.GTDraft.current.revisions();
+      return all.some((r) => r.state && r.state.mealPlan &&
+        String(r.state.mealPlan.calorieTarget) === '1700');
+    });
+    ok(regained, 'what was on screen before the restore is still in the history');
+    ok(errs.length === 0, `nothing throws${errs.length ? ' -> ' + errs[0] : ''}`);
     await ctx.close();
   }
 

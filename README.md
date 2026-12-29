@@ -455,6 +455,15 @@ way to lose work by going back. **Undo** steps back one state, or, when a save
 has just been refused, puts the saved work back on screen — which is what the
 clinician is actually asking for while staring at a blank form.
 
+On the Meal Plan Generator, **History** opens a dialog rather than a panel:
+the versions on one side, and on the other what restoring the selected one
+would actually do to the plan on screen — what it brings back, what it
+changes, and, named plainly in its own section, what it would clear. A list
+of timestamps is not a choice anyone can make, and a restore that silently
+drops six fields is the thing this whole feature exists to prevent. Versions
+are stamped to the second, because several can land inside the same minute,
+and labelled in words rather than the browser event that prompted them.
+
 Revisions are capped at the newest 25 locally and 50 per tool in the account,
 pruned by a trigger so nobody has to do it by hand. `Forget saved` clears the
 current draft and deliberately keeps the history, so even that is reversible.
