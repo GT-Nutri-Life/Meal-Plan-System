@@ -425,15 +425,43 @@ It then saves itself, debounced, on any input or change the page fires —
 account a couple of seconds later. On return the newer of the two is restored,
 so an assessment started on the clinic machine can be finished at home.
 
-Two rules it keeps, because the failure modes are not symmetrical:
+Wired into the Dietary Nutrition Assessment and both editions of the Meal
+Plan Generator.
+
+Three rules it keeps, because the failure modes are not symmetrical:
 
 - **A copy from elsewhere never lands on someone who is already typing.** If
   anything has been entered since the page opened, a newer cloud copy is
   discarded rather than applied. Being a little out of date on a second
   machine is an inconvenience; replacing ten minutes of allocation is not.
+- **Emptiness never overwrites substance.** A page that comes back with less
+  than it went away with — a refresh that did not restore, or a form
+  repopulated from the shared record while the expensive part stayed blank —
+  is not an edit, and the save is refused rather than written. `isTrusted` is
+  what separates the two: the browser sets it only for real user interaction,
+  so a clinician deleting their own work always goes through and a page
+  rewriting itself never does.
 - **The cloud half is strictly an upgrade.** With no table, nobody signed in,
   or the project unreachable, the browser half still does its job and the page
   says "(this browser)" rather than implying the work has followed the account.
+
+### Edit history
+
+A guard cannot catch everything, so nothing is discarded either. Every settled
+state is a revision — in this browser and, where the table exists, in the
+account — and **History** lists them with their time and how much was in them.
+Restoring one keeps what is on screen as a revision of its own, so there is no
+way to lose work by going back. **Undo** steps back one state, or, when a save
+has just been refused, puts the saved work back on screen — which is what the
+clinician is actually asking for while staring at a blank form.
+
+Revisions are capped at the newest 25 locally and 50 per tool in the account,
+pruned by a trigger so nobody has to do it by hand. `Forget saved` clears the
+current draft and deliberately keeps the history, so even that is reversible.
+
+The last edit reaches the account rather than the last pause: the write is
+debounced by a second while typing, and flushed at once when the tab is
+hidden, closed or loses focus.
 
 **The table has to be created once.** Run `docs/supabase-schema.sql` in the
 Supabase SQL editor. Until it is, the layer notices it is absent, stops asking

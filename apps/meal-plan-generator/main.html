@@ -704,6 +704,9 @@ window.tailwind = window.tailwind || { config: {} };</script>
             <div class="flex flex-wrap gap-3">
                 <button type="button" onclick="saveData()" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-lg font-semibold flex items-center gap-2 transition shadow-lg"><i class="fas fa-save"></i> Save Progress</button>
                 <button type="button" onclick="loadSavedData()" class="bg-cyan-600 hover:bg-cyan-700 text-white px-6 py-3 rounded-lg font-semibold flex items-center gap-2 transition shadow-lg"><i class="fas fa-folder-open"></i> Load Saved Data</button>
+                <button type="button" id="btnUndo" class="bg-slate-600 hover:bg-slate-700 text-white px-6 py-3 rounded-lg font-semibold flex items-center gap-2 transition"><i class="fas fa-rotate-left"></i> Undo</button>
+                <button type="button" id="btnHistory" class="bg-slate-600 hover:bg-slate-700 text-white px-6 py-3 rounded-lg font-semibold flex items-center gap-2 transition"><i class="fas fa-clock-rotate-left"></i> History</button>
+                <span id="draftState" class="hidden self-center text-sm text-gray-600" role="status" aria-live="polite"></span>
                 <button type="button" onclick="clearForm()" class="bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-lg font-semibold flex items-center gap-2 transition shadow-lg"><i class="fas fa-trash-alt"></i> Clear Form</button>
                 <button type="button" onclick="printPreview()" class="bg-gray-600 hover:bg-gray-700 text-white px-6 py-3 rounded-lg font-semibold flex items-center gap-2 transition shadow-lg"><i class="fas fa-print"></i> Print Preview</button>
                 <button type="button" onclick="saveProgressToCloud()" class="bg-sky-600 hover:bg-sky-700 text-white px-6 py-3 rounded-lg font-semibold flex items-center gap-2 transition shadow-lg"><i class="fas fa-cloud"></i> Save to Cloud</button>
@@ -749,7 +752,18 @@ window.tailwind = window.tailwind || { config: {} };</script>
                 </div>
                 <div id="authError" style="display:none;" class="items-center gap-2 bg-red-50 text-red-700 text-sm rounded-lg px-3 py-2 mb-3"><i class="fas fa-circle-exclamation shrink-0"></i> <span id="authErrorText"></span></div>
                 <button id="authSubmit" type="submit" class="w-full bg-gradient-to-r from-blue-600 to-green-600 hover:from-blue-700 hover:to-green-700 text-white font-semibold py-3 rounded-lg transition flex items-center justify-center gap-2 shadow-lg hover:shadow-xl"><i class="fas fa-right-to-bracket"></i> Sign In</button>
-            </form>
+            
+<div id="draftHistory" class="hidden max-w-5xl mx-auto px-4 pb-6">
+  <div class="bg-white rounded-xl shadow-lg overflow-hidden border border-gray-200">
+    <div class="flex items-center justify-between px-5 py-3 border-b border-gray-200 bg-gray-50">
+      <h2 class="font-bold text-gray-800">Edit history</h2>
+      <button id="btnHistoryClose" type="button" class="text-gray-600 hover:text-gray-900 font-semibold">Close</button>
+    </div>
+    <p class="px-5 pt-3 text-sm text-gray-600">Every version of this plan, newest first. Restoring one keeps what is on screen now as a version of its own, so nothing is lost either way.</p>
+    <ul id="draftHistoryList" class="max-h-80 overflow-y-auto text-sm px-2 py-2"></ul>
+  </div>
+</div>
+</form>
             <p class="text-center text-xs text-gray-400 mt-6"><i class="fas fa-shield-halved"></i> Authorized users only &middot; Secured by Supabase</p>
         </div>
     </div>
@@ -2257,11 +2271,164 @@ window.tailwind = window.tailwind || { config: {} };</script>
         field.addEventListener('change', autoSaveDraft);
     });
 
-    const savedDraft = localStorage.getItem('mealPlanDraft');
-    if (savedDraft && !localStorage.getItem('mealPlanData')) {
-        localStorage.setItem('mealPlanData', savedDraft);
-        loadSavedData();
+    /* gt-draft.js is deferred, so it is not on window while this script is
+       parsed; deferred scripts have all run by DOMContentLoaded. */
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', startDraft);
+    else startDraft();
+
+    function startDraft() {
+        attachDraft();
+        /* The page's own draft predates the shared layer. It is only consulted
+           when the shared one restored nothing — a first run after this
+           shipped — and what it holds is then handed over so it carries on
+           into the history and the account from there. */
+        const savedDraft = localStorage.getItem('mealPlanDraft');
+        if (draft && draft.restoredFrom()) return;
+        if (savedDraft && !localStorage.getItem('mealPlanData')) {
+            localStorage.setItem('mealPlanData', savedDraft);
+            loadSavedData();
+            if (draft) draft.save({ explicit: true, reason: 'imported' });
+        }
     }
+
+
+/* ═══════════ Where I left off, and the way back ═══════════
+   assets/gt-draft.js: this plan is kept in the browser as it is typed and in
+   the signed-in account a second later, every version of it is kept, and a
+   page that comes back with less than it went away with is refused rather
+   than allowed to overwrite the work. See docs/supabase-schema.sql. */
+let draft = null;
+
+function attachDraft() {
+  draft = window.GTDraft && window.GTDraft.attach({
+    tool: "meal-plan-generator-main",
+    capture: () => collectFormData(),
+    restore: (state) => {
+      applyFormData(state);
+      /*
+       * Put the prescribed energy back last. Restoring height and weight
+       * fires calculateBMI(), which overwrites calorieTarget with a formula
+       * — so a plan restored with a hand-set target came back carrying a
+       * computed one instead. The prescription is a clinical decision, not a
+       * derived number, and a restore has to return what was there.
+       */
+      const target = state && state.mealPlan && state.mealPlan.calorieTarget;
+      const el = document.getElementById('calorieTarget');
+      if (el && target !== undefined && target !== null && String(target).trim()) {
+        el.value = target;
+      }
+    },
+
+    /*
+     * How much of this plan was actually entered. The guard turns on this
+     * number, so it counts what a clinician filled in and skips what the
+     * page arrives with — the plan date defaults to today, and the practice's
+     * own details are prefilled and read-only.
+     */
+    substance(state) {
+      if (!state) return 0;
+      let n = 0;
+      const p = state.patient || {}, m = state.measurements || {}, mp = state.mealPlan || {};
+      ["name","regNo","age","gender","nextFollowupDate","phone","email","address"]
+        .forEach(k => { if (String(p[k] == null ? "" : p[k]).trim()) n++; });
+      ["height","weight","targetWeight"]
+        .forEach(k => { if (String(m[k] == null ? "" : m[k]).trim()) n++; });
+      if (String(mp.calorieTarget == null ? "" : mp.calorieTarget).trim()) n++;
+      /* The meals are the bulk of the work, so they are the bulk of the
+         score: a plan that loses its meals has lost almost everything. */
+      const meals = mp.meals || {};
+      Object.keys(meals).forEach(k => {
+        const v = meals[k];
+        if (Array.isArray(v)) v.forEach(x => { if (String(x || "").trim()) n++; });
+        else if (String(v == null ? "" : v).trim()) n++;
+      });
+      const g = state.guidelines || {};
+      ["exercise","foodsToAvoid","specialInstructions","waterIntake"]
+        .forEach(k => { if (String(g[k] == null ? "" : g[k]).trim()) n++; });
+      return n;
+    }
+  });
+
+  if (!draft) {
+    ["btnUndo","btnHistory"].forEach(id => {
+      const b = document.getElementById(id); if (b) b.classList.add("hidden");
+    });
+    return;
+  }
+
+  const banner = document.getElementById("draftState");
+  const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  draft.onSave((env, why, extra) => {
+    if (!banner) return;
+    banner.classList.remove("text-red-700", "font-semibold");
+    if (why === "blocked") {
+      banner.textContent = "Blank page not saved — your " + (extra.had || 0) +
+                           " entries are safe. Use History to bring them back.";
+      banner.classList.add("text-red-700", "font-semibold");
+      banner.classList.remove("hidden");
+      return;
+    }
+    if (!env) { banner.textContent = ""; banner.classList.add("hidden"); return; }
+    banner.textContent = why === "restored-cloud" ? "Restored from your account"
+      : why === "restored-revision" ? "Earlier version restored"
+      : "Saved " + hhmm(env.at) + (window.GTDraft.cloudAvailable() ? "" : " (this browser)");
+    banner.classList.remove("hidden");
+  });
+  if (draft.restoredFrom() && banner) {
+    banner.textContent = draft.restoredFrom() === "cloud"
+      ? "Restored from your account" : "Restored where you left off";
+    banner.classList.remove("hidden");
+  }
+
+  const panel = document.getElementById("draftHistory");
+  const list = document.getElementById("draftHistoryList");
+
+  async function openHistory() {
+    panel.classList.remove("hidden");
+    list.innerHTML = '<li class="px-3 py-2 text-gray-600">Loading\u2026</li>';
+    const all = await draft.revisions();
+    if (!all.length) {
+      list.innerHTML = '<li class="px-3 py-2 text-gray-600">No earlier versions yet.</li>';
+      return;
+    }
+    list.innerHTML = "";
+    all.forEach((r) => {
+      const li = document.createElement("li");
+      li.className = "flex items-center justify-between gap-3 px-3 py-2 border-b border-gray-100 last:border-0";
+      const label = document.createElement("span");
+      label.className = "text-gray-700";
+      const reason = /^before-/.test(r.reason || "") ? "before " + r.reason.slice(7) : (r.reason || "edit");
+      label.textContent = hhmm(r.at) + " \u00B7 " + r.substance + " entries \u00B7 " + reason +
+                          (r.where === "cloud" ? " \u00B7 account" : "");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "text-blue-700 hover:text-blue-900 font-semibold";
+      btn.textContent = "Restore";
+      btn.addEventListener("click", async () => {
+        const done = await draft.restoreRevision(r.id);
+        if (done) panel.classList.add("hidden");
+        if (window.Swal) Swal.fire({ icon: done ? "success" : "error",
+          title: done ? "Earlier version restored" : "Could not restore that version",
+          timer: 2000, showConfirmButton: false });
+      });
+      li.appendChild(label); li.appendChild(btn);
+      list.appendChild(li);
+    });
+  }
+
+  document.getElementById("btnHistory").addEventListener("click", () => {
+    if (panel.classList.contains("hidden")) openHistory();
+    else panel.classList.add("hidden");
+  });
+  document.getElementById("btnHistoryClose").addEventListener("click", () => panel.classList.add("hidden"));
+  document.getElementById("btnUndo").addEventListener("click", async () => {
+    const done = await draft.undo();
+    if (window.Swal) Swal.fire({ icon: done ? "success" : "info",
+      title: done ? "Last change undone" : "Nothing earlier to go back to",
+      timer: 2000, showConfirmButton: false });
+  });
+}
 
     // Gate the app behind Supabase email login.
     initAuth();

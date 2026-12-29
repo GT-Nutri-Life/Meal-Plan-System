@@ -82,7 +82,12 @@ function query(table) {
      */
     insert: function (row) {
       if (absent) { pending = null; return api; }
-      var clash = rows.filter(function (r) {
+      /* The index being modelled is gt_clients_user_name_key, so only that
+         table has it. Applied to every table it rejected the second row of
+         anything keyed on something other than a name — an append-only
+         history, for one, where every insert after the first came back as a
+         duplicate. */
+      var clash = table !== 'gt_clients' ? null : rows.filter(function (r) {
         return String(r.user_id) === String(row.user_id) &&
                String(r.name || '').trim().toLowerCase() ===
                String(row.name || '').trim().toLowerCase();
@@ -94,6 +99,10 @@ function query(table) {
         return api;
       }
       var saved = Object.assign({ id: 'row-' + (rows.length + 1), archived: false,
+                                  /* Both, because an append-only table orders
+                                     and displays by created_at and the real
+                                     column has a default. */
+                                  created_at: new Date().toISOString(),
                                   updated_at: new Date().toISOString() }, row);
       rows.push(saved);
       window.__GT_DB__[table] = saved;
