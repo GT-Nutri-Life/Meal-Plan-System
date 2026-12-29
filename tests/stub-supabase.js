@@ -190,7 +190,7 @@ function query(table) {
   return api;
 }
 
-window.supabase = {
+var GT_SUPABASE_STUB = {
   createClient: function () {
     var cbs = [];
     var user = { id: 'u-test-0001', email: window.GT_TEST_CREDENTIALS.allowed.email };
@@ -236,3 +236,26 @@ window.supabase = {
     };
   }
 };
+
+/*
+ * Pinned, not merely assigned.
+ *
+ * The pages that gate on sign-in load the real supabase-js from a CDN. In a
+ * sandbox with that CDN blocked the script never arrives and a plain
+ * assignment survives, which is why this went unnoticed here. On CI the
+ * script loads, `window.supabase = ...` from the UMD bundle replaces the
+ * stub, the page builds a real client against the real project, finds no
+ * session, and leaves its sign-in overlay covering everything — so every
+ * click in the suite times out against an intercepted pointer, while any
+ * check driven through evaluate() carries on passing and hides it.
+ *
+ * The setter ignores the real library rather than throwing, because a UMD
+ * bundle assigning to a read-only global in strict mode would take the page
+ * down with it.
+ */
+Object.defineProperty(window, 'supabase', {
+  configurable: false,
+  enumerable: true,
+  get: function () { return GT_SUPABASE_STUB; },
+  set: function () { /* the real library must not displace the stub */ }
+});

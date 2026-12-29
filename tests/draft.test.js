@@ -379,11 +379,14 @@ module.exports = async function run({ newIsolated, B, reporter }) {
 
     await page.reload({ waitUntil: 'load' });
     await ready(page);
-    /* And wait for the restore itself to land: the guard turns on how much
-       is already stored, which is not seeded until the draft has been read
-       back. Checking too early tests nothing. */
+    /* And wait for the restore itself to land, in full: the guard turns on
+       how much is already stored, which is not seeded until the draft has
+       been read back. "Above zero" is not enough — it goes true partway
+       through, and the guard then measures the blanking against a draft
+       that is itself still filling in. Wait for everything that was saved. */
     await page.waitForFunction(
-      () => window.GTDraft.current.currentSubstance() > 0, null, { timeout: 20000 });
+      (want) => window.GTDraft.current.currentSubstance() >= want,
+      saved.substance, { timeout: 20000 });
     const back = await page.evaluate(() => ({
       name: document.getElementById('patientName').value,
       cal: document.getElementById('calorieTarget').value,
@@ -400,6 +403,22 @@ module.exports = async function run({ newIsolated, B, reporter }) {
     const guard = await page.evaluate(async () => {
       const out = [];
       window.GTDraft.current.onSave((env, why, extra) => out.push({ why, had: extra && extra.had }));
+
+      /*
+       * Let the restore finish saving before touching anything. Its own
+       * write lands a moment after the fields are populated, and reading
+       * the first event that arrives after this point caught that one
+       * instead of the blanking's — the check then reported "saved" and
+       * failed, on alternating pages, having never observed the thing it
+       * is about. Wait for quiet, then start listening properly.
+       */
+      let seen = -1;
+      while (seen !== out.length) {
+        seen = out.length;
+        await new Promise((res) => setTimeout(res, 700));
+      }
+      out.length = 0;
+
       ['patientName', 'patientHeight', 'patientWeight', 'calorieTarget', 'breakfastA']
         .forEach((i) => {
           const e = document.getElementById(i);
@@ -407,11 +426,19 @@ module.exports = async function run({ newIsolated, B, reporter }) {
           e.value = '';
           e.dispatchEvent(new Event('input', { bubbles: true }));
         });
-      await new Promise((res) => setTimeout(res, 900));
+      /* The save is debounced, so wait for it to actually happen rather than
+         for a plausible number of milliseconds: under the full suite the
+         fixed wait expired before the debounce fired and the check failed
+         having observed nothing at all. */
+      const until = Date.now() + 10000;
+      while (!out.length && Date.now() < until) {
+        await new Promise((res) => setTimeout(res, 50));
+      }
       return out;
     });
     ok(guard.some((e) => e.why === 'blocked'),
-      `${name}: a page that comes back blank does not overwrite the plan`);
+      `${name}: a page that comes back blank does not overwrite the plan` +
+      ` (saw: ${guard.map((e) => e.why + (e.had != null ? '/had ' + e.had : '')).join(', ') || 'nothing'})`);
     ok(await page.evaluate(async () => {
       await window.GTDraft.current.undo();
       return document.getElementById('patientName').value;
