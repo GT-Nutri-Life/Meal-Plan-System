@@ -190,7 +190,10 @@ module.exports = async function run({ newIsolated, B, reporter }) {
     await page.click('#btnDraftClear');
     await page.waitForTimeout(1200);
     ok(await page.evaluate((k) => !localStorage.getItem(k), KEY),
-      'Forget saved leaves nothing behind in this browser');
+      'Forget saved leaves no current draft in this browser');
+    ok((await page.evaluate(() => JSON.parse(
+         localStorage.getItem('gt-draft-history:dietary-nutrition-assessment') || '[]').length)) > 0,
+      'but keeps the history, so clearing is itself recoverable');
     ok(await page.evaluate(() => document.getElementById('pName').value) === '',
       'and blanks the form');
 
@@ -199,6 +202,203 @@ module.exports = async function run({ newIsolated, B, reporter }) {
     await page.waitForTimeout(1200);
     ok(await page.evaluate((k) => !localStorage.getItem(k), KEY),
       'and nothing writes an empty one back a moment later');
+    await ctx.close();
+  }
+
+  /* ======================================================================
+   * Losing work, and getting it back.
+   *
+   * Keeping the last state is not enough on its own. The way it goes wrong
+   * is that the page is refreshed, comes up with less than it went away
+   * with for any reason at all, and the autosave faithfully writes that
+   * over an hour of work. These are the checks that this cannot happen
+   * quietly, and that when it happens anyway there is a way back.
+   * ====================================================================== */
+
+  /* ---- an empty page does not overwrite a filled draft ---- */
+  {
+    const { ctx, page, errs } = await open();
+    await fill(page);
+    await page.waitForTimeout(1200);
+    const before = await page.evaluate(() => window.GTDraft.current.currentSubstance());
+    ok(before >= 6, `an assessment is entered (${before} entries)`);
+
+    /* Exactly what a failed restore looks like: the form is blanked by the
+       page rather than by a person, and the autosave fires. */
+    const seen = await page.evaluate(async () => {
+      const out = [];
+      window.GTDraft.current.onSave((env, why, extra) => out.push({ why, had: extra && extra.had }));
+      ['pName', 'pId', 'energyReq', 'notes'].forEach((id) => {
+        const el = document.getElementById(id);
+        el.value = '';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      document.querySelectorAll('.exch').forEach((el) => {
+        el.value = '0';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await new Promise((res) => setTimeout(res, 900));
+      return out;
+    });
+    ok(seen.some((e) => e.why === 'blocked'),
+      `the save is refused, not written (${seen.map((e) => e.why).join() || 'nothing happened'})`);
+    ok(!seen.some((e) => e.why === 'saved'), 'and no save goes through behind it');
+
+    const stored = await page.evaluate((k) => JSON.parse(localStorage.getItem(k) || 'null'), KEY);
+    ok(stored && stored.substance === before,
+      `what is stored is untouched (${stored && stored.substance} of ${before})`);
+    ok(/not saved/i.test(await page.evaluate(() =>
+      (document.getElementById('draftState') || {}).textContent)),
+      'and the page says so, because a blank form looks exactly like loss');
+
+    /* The screen is blank, the draft is not. Undo is what the clinician
+       reaches for, and it has to put the work back on screen. */
+    const back = await page.evaluate(async () => {
+      const ok2 = await window.GTDraft.current.undo();
+      return { ok: ok2, name: document.getElementById('pName').value,
+               exch: [...document.querySelectorAll('.exch')].slice(0, 3).map((e) => e.value).join() };
+    });
+    ok(back.ok && back.name === 'Mrs. K. Perera', `Undo puts it back on screen (${back.name})`);
+    ok(back.exch === '2,3,4', `exchange table included (${back.exch})`);
+    ok(errs.length === 0, `nothing throws${errs.length ? ' -> ' + errs[0] : ''}`);
+    await ctx.close();
+  }
+
+  /* ---- but the guard must never fight the clinician ---- */
+  {
+    const { ctx, page } = await open();
+    /* Real keystrokes, so the events carry isTrusted the way a person's do. */
+    await page.fill('#pName', 'Mr. S. Fernando');
+    await page.fill('#pId', 'BHT-2');
+    await page.fill('#energyReq', '1800');
+    await page.locator('.exch').first().fill('5');
+    await page.waitForTimeout(1200);
+    const typed = await page.evaluate((k) => JSON.parse(localStorage.getItem(k) || 'null'), KEY);
+    ok(typed && typed.state.fields.pName === 'Mr. S. Fernando', 'typing saves normally');
+
+    /* A clinician emptying their own form is an edit, not a collapse. */
+    await page.fill('#pName', '');
+    await page.fill('#pId', '');
+    await page.fill('#energyReq', '');
+    await page.locator('.exch').first().fill('0');
+    await page.waitForTimeout(1200);
+    const emptied = await page.evaluate((k) => JSON.parse(localStorage.getItem(k) || 'null'), KEY);
+    ok(emptied && emptied.state.fields.pName === '',
+      'and a person clearing their own fields is saved, not refused');
+    await ctx.close();
+  }
+
+  /* ---- history ---- */
+  {
+    const { ctx, page } = await open();
+    await page.fill('#pName', 'First');
+    await page.waitForTimeout(900);
+    await page.fill('#pName', 'Second');
+    await page.waitForTimeout(900);
+    await page.fill('#energyReq', '1600');
+    await page.waitForTimeout(1200);
+
+    const revs = await page.evaluate(() => window.GTDraft.current.revisions());
+    ok(revs.length >= 2, `every version is kept (${revs.length})`);
+    ok(revs.every((r) => r.at && r.state), 'each carries its time and its state');
+    ok((Date.parse(revs[0].at) || 0) >= (Date.parse(revs[revs.length - 1].at) || 0),
+      'newest first');
+
+    const older = revs[revs.length - 1];
+    const done = await page.evaluate((id) => window.GTDraft.current.restoreRevision(id), older.id);
+    ok(done, 'an older version can be restored');
+    const after = await page.evaluate(() => window.GTDraft.current.revisions());
+    ok(after.length > revs.length,
+      'and what was on screen before it is kept too, so restoring is undoable');
+    await ctx.close();
+  }
+
+  /* ---- the last edit reaches the account, not the last pause ---- */
+  {
+    const { ctx, page } = await open();
+    await page.fill('#pName', 'Ms. A. Silva');
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.waitForTimeout(400);
+    const row = await page.evaluate(() => {
+      const rows = (window.__GT_ROWS__ || {}).gt_tool_drafts || [];
+      return rows.length ? rows[0].state.state.fields.pName : null;
+    });
+    ok(row === 'Ms. A. Silva',
+      `hiding the tab flushes the last edit to the account at once (${row})`);
+    await ctx.close();
+  }
+
+  /* ---- the meal plan generator, same layer ---- */
+  for (const [name, url, key] of [
+    ['mpg', '/apps/meal-plan-generator/index.html', 'gt-draft:meal-plan-generator'],
+    ['mpg-main', '/apps/meal-plan-generator/main.html', 'gt-draft:meal-plan-generator-main']
+  ]) {
+    const ctx = await newIsolated({ signedIn: true });
+    const page = await ctx.newPage();
+    const errs = [];
+    page.on('pageerror', (e) => errs.push(String(e.message).split('\n')[0]));
+    await page.goto(B + url, { waitUntil: 'load' });
+    await page.waitForTimeout(900);
+
+    ok(await page.evaluate(() => !!(window.GTDraft && window.GTDraft.current)),
+      `${name}: the plan registers with the draft layer`);
+
+    /* Most of this form is on later steps of the wizard and not visible. */
+    await page.evaluate(() => {
+      const set = (i, v) => {
+        const e = document.getElementById(i);
+        if (!e) return;
+        e.value = v;
+        e.dispatchEvent(new Event('input', { bubbles: true }));
+        e.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      set('patientName', 'Mr. S. Fernando');
+      set('patientHeight', '172'); set('patientWeight', '81');
+      set('calorieTarget', '1700'); set('breakfastA', 'Oats 1/2 cup + milk');
+    });
+    await page.waitForTimeout(1400);
+    const saved = await page.evaluate((k) => JSON.parse(localStorage.getItem(k) || 'null'), key);
+    ok(saved && saved.state.patient.name === 'Mr. S. Fernando',
+      `${name}: the plan is saved as it is typed`);
+
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForTimeout(1300);
+    const back = await page.evaluate(() => ({
+      name: document.getElementById('patientName').value,
+      cal: document.getElementById('calorieTarget').value,
+      meal: (document.getElementById('breakfastA') || {}).value
+    }));
+    ok(back.name === 'Mr. S. Fernando' && back.meal === 'Oats 1/2 cup + milk',
+      `${name}: and comes back after a refresh`);
+    /* calculateBMI() rewrites calorieTarget whenever height or weight is
+       set, so a restore that did not put the prescription back last
+       returned a computed number in place of the clinician's. */
+    ok(back.cal === '1700',
+      `${name}: with the prescribed energy, not a recomputed one (${back.cal})`);
+
+    const guard = await page.evaluate(async () => {
+      const out = [];
+      window.GTDraft.current.onSave((env, why, extra) => out.push({ why, had: extra && extra.had }));
+      ['patientName', 'patientHeight', 'patientWeight', 'calorieTarget', 'breakfastA']
+        .forEach((i) => {
+          const e = document.getElementById(i);
+          if (!e) return;
+          e.value = '';
+          e.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      await new Promise((res) => setTimeout(res, 900));
+      return out;
+    });
+    ok(guard.some((e) => e.why === 'blocked'),
+      `${name}: a page that comes back blank does not overwrite the plan`);
+    ok(await page.evaluate(async () => {
+      await window.GTDraft.current.undo();
+      return document.getElementById('patientName').value;
+    }) === 'Mr. S. Fernando', `${name}: and Undo puts it back`);
+    ok(errs.length === 0, `${name}: nothing throws${errs.length ? ' -> ' + errs[0] : ''}`);
     await ctx.close();
   }
 

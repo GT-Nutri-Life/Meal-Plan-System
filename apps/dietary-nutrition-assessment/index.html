@@ -260,6 +260,8 @@ body { background: var(--gt-soft,#F1F7F3); }
 
     <button id="btnSample" class="btn btn-ghost">Load sample</button>
     <button id="btnReset"  class="btn btn-ghost">Clear form</button>
+    <button id="btnUndo" class="btn btn-ghost" title="Step back to the previous version">Undo</button>
+    <button id="btnHistory" class="btn btn-ghost" title="Every earlier version of this assessment">History</button>
     <button id="btnDraftClear" class="btn btn-ghost">Forget saved</button>
     <span id="draftState" class="hidden self-center text-[12px] text-slate-600" role="status" aria-live="polite"></span>
     <button id="btnCols"   class="btn btn-ghost md:hidden">All columns</button>
@@ -271,6 +273,20 @@ body { background: var(--gt-soft,#F1F7F3); }
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
       Print / PDF
     </button>
+  </div>
+</div>
+
+<div id="draftHistory" class="hidden screen-app mx-auto max-w-[1180px] px-2 sm:px-5 pt-3">
+  <div class="rounded-lg border border-slate-300 bg-white overflow-hidden">
+    <div class="flex items-center justify-between px-3 py-2 border-b border-slate-200 bg-slate-50">
+      <h2 class="text-[13px] font-bold text-slate-700">Edit history</h2>
+      <button id="btnHistoryClose" type="button" class="btn btn-ghost text-[12px] py-1 px-2">Close</button>
+    </div>
+    <p class="px-3 pt-2 text-[12px] text-slate-600">
+      Every version of this assessment, newest first. Restoring one keeps what is on
+      screen now as a version of its own, so nothing is lost either way.
+    </p>
+    <ul id="draftHistoryList" class="max-h-[320px] overflow-y-auto text-[13px]"></ul>
   </div>
 </div>
 
@@ -1203,6 +1219,34 @@ function attachDraft() {
       compact: document.body.classList.contains("compact")
     };
   },
+  /*
+   * How much of this assessment the clinician actually entered.
+   *
+   * The empty-overwrite guard turns on this number, and the default measure
+   * would be useless here: the seventeen food rows exist with names and
+   * macros before anyone types a thing, so a blank form would score high and
+   * never look empty. What counts is what was filled in — the patient and
+   * prescription fields, and exchanges actually allocated.
+   */
+  substance(state) {
+    if (!state) return 0;
+    let n = 0;
+    const f = state.fields || {};
+    Object.keys(f).forEach(id => {
+      /* Two fields arrive filled in on a blank form — today's date, and the
+         practice's own dietitian — so neither is evidence that anybody has
+         been here. Counting them made a freshly-refreshed empty page score
+         one instead of nothing, and the guard below only fires on nothing.
+         The dietitian still counts once it is changed, as a locum would. */
+      if (id === "pDate") return;
+      const v = String(f[id] == null ? "" : f[id]).trim();
+      if (!v) return;
+      if (id === "pDietitian" && v === "Gayathri Dissanayaka") return;
+      n++;
+    });
+    (state.items || []).forEach(it => { if (+it.x > 0) n++; });
+    return n;
+  },
   restore(state) {
     if (!state) return;
     if (state.fields) {
@@ -1236,20 +1280,32 @@ function attachDraft() {
   }
 
   const banner = $("draftState");
-  const show = (env, why) => {
+  const hhmm = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  const show = (env, why, extra) => {
     if (!banner) return;
-    if (!env) { banner.textContent = ""; banner.classList.add("hidden"); return; }
-    if (why === "restored-cloud") {
-      banner.textContent = "Restored from your account";
+    banner.classList.remove("text-rose-700", "font-semibold");
+
+    if (why === "blocked") {
+      /* The page came up empty while a filled assessment was saved, and the
+         autosave tried to write the emptiness over it. It was refused —
+         say so, because the clinician is looking at a blank form and needs
+         to know their work is not gone. */
+      banner.textContent = "Blank page not saved — your " + (extra.had || 0) +
+                           " entries are safe. Use History to bring them back.";
+      banner.classList.add("text-rose-700", "font-semibold");
       banner.classList.remove("hidden");
       return;
     }
-    const when = new Date(env.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    /* Say which, because they mean different things to the clinician: one
-       follows them to the next machine, the other does not. */
-    banner.textContent = window.GTDraft.cloudAvailable()
-      ? "Saved " + when
-      : "Saved " + when + " (this browser)";
+    if (!env) { banner.textContent = ""; banner.classList.add("hidden"); return; }
+    if (why === "restored-cloud")    { banner.textContent = "Restored from your account"; }
+    else if (why === "restored-revision") { banner.textContent = "Earlier version restored"; }
+    else {
+      /* Say which, because they mean different things to the clinician: one
+         follows them to the next machine, the other does not. */
+      banner.textContent = (window.GTDraft.cloudAvailable() ? "Saved " : "Saved ") +
+        hhmm(env.at) + (window.GTDraft.cloudAvailable() ? "" : " (this browser)");
+    }
     banner.classList.remove("hidden");
   };
   draft.onSave(show);
@@ -1260,14 +1316,67 @@ function attachDraft() {
     banner && banner.classList.remove("hidden");
   }
 
+  /* ---- history ---- */
+
+  const panel = $("draftHistory"), list = $("draftHistoryList");
+
+  const describe = (r) => {
+    const reason = /^before-/.test(r.reason || "") ? "before " + r.reason.slice(7)
+                 : r.reason === "restore" ? "restored"
+                 : r.reason === "clear" || r.reason === "before-clear" ? "cleared"
+                 : "edit";
+    return hhmm(r.at) + " \u00B7 " + r.substance + " entries \u00B7 " + reason;
+  };
+
+  async function openHistory() {
+    panel.classList.remove("hidden");
+    list.innerHTML = '<li class="px-3 py-2 text-slate-600">Loading\u2026</li>';
+    const all = await draft.revisions();
+    if (!all.length) {
+      list.innerHTML = '<li class="px-3 py-2 text-slate-600">No earlier versions yet.</li>';
+      return;
+    }
+    list.innerHTML = "";
+    all.forEach((r) => {
+      const li = document.createElement("li");
+      li.className = "flex items-center justify-between gap-3 px-3 py-2 border-b border-slate-200 last:border-0";
+      const label = document.createElement("span");
+      label.className = "text-[12.5px] text-slate-700";
+      label.textContent = describe(r) + (r.where === "cloud" ? " \u00B7 account" : "");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-ghost text-[12px] py-1 px-2";
+      btn.textContent = "Restore";
+      btn.addEventListener("click", async () => {
+        if (!confirm("Restore the version from " + hhmm(r.at) + "? What is on screen now is kept in the history.")) return;
+        const done = await draft.restoreRevision(r.id);
+        toast(done ? "Earlier version restored" : "Could not restore that version");
+        if (done) panel.classList.add("hidden");
+      });
+      li.appendChild(label); li.appendChild(btn);
+      list.appendChild(li);
+    });
+  }
+
+  $("btnHistory").addEventListener("click", () => {
+    if (panel.classList.contains("hidden")) openHistory();
+    else panel.classList.add("hidden");
+  });
+  $("btnHistoryClose").addEventListener("click", () => panel.classList.add("hidden"));
+
+  $("btnUndo").addEventListener("click", async () => {
+    const done = await draft.undo();
+    toast(done ? "Last change undone" : "Nothing earlier to go back to");
+  });
+
   $("btnDraftClear").addEventListener("click", () => {
-    if (!confirm("Forget the saved assessment and start a blank one?")) return;
+    if (!confirm("Forget the saved assessment and start a blank one?\n\nThe edit history is kept, so this can still be undone.")) return;
     /* Blank the form first, then forget. clearForm() fires the input events
        the draft layer listens for, so forgetting first just let that pending
        save write an empty draft straight back; clear() cancels it instead. */
     clearForm();
     draft.clear();
-    toast("Saved assessment cleared");
+    toast("Cleared \u2014 History still has the previous version");
   });
 }
 
