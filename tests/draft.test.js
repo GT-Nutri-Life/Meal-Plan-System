@@ -38,6 +38,19 @@ module.exports = async function run({ newIsolated, B, reporter }) {
   const r = reporter('WHERE I LEFT OFF');
   const { ok } = r;
 
+  /*
+   * The sign-in overlay covers the whole page until the stubbed session
+   * resolves, and until it goes nothing on the page can be clicked. How long
+   * that takes depends on the machine — a fixed wait passed here and timed
+   * out on CI, with the overlay still intercepting the pointer — so wait for
+   * the condition itself.
+   */
+  const ready = (page) => page.waitForFunction(() => {
+    const o = document.getElementById('authOverlay');
+    const gone = !o || getComputedStyle(o).display === 'none';
+    return gone && !!(window.GTDraft && window.GTDraft.current);
+  }, null, { timeout: 20000 });
+
   /** A page with the Supabase stub, optionally primed with extra script. */
   async function open(extra, signedIn) {
     const ctx = await newIsolated({ signedIn: signedIn !== false });
@@ -341,7 +354,7 @@ module.exports = async function run({ newIsolated, B, reporter }) {
     const errs = [];
     page.on('pageerror', (e) => errs.push(String(e.message).split('\n')[0]));
     await page.goto(B + url, { waitUntil: 'load' });
-    await page.waitForTimeout(900);
+    await ready(page);
 
     ok(await page.evaluate(() => !!(window.GTDraft && window.GTDraft.current)),
       `${name}: the plan registers with the draft layer`);
@@ -365,7 +378,12 @@ module.exports = async function run({ newIsolated, B, reporter }) {
       `${name}: the plan is saved as it is typed`);
 
     await page.reload({ waitUntil: 'load' });
-    await page.waitForTimeout(1300);
+    await ready(page);
+    /* And wait for the restore itself to land: the guard turns on how much
+       is already stored, which is not seeded until the draft has been read
+       back. Checking too early tests nothing. */
+    await page.waitForFunction(
+      () => window.GTDraft.current.currentSubstance() > 0, null, { timeout: 20000 });
     const back = await page.evaluate(() => ({
       name: document.getElementById('patientName').value,
       cal: document.getElementById('calorieTarget').value,
@@ -415,7 +433,7 @@ module.exports = async function run({ newIsolated, B, reporter }) {
     const errs = [];
     page.on('pageerror', (e) => errs.push(String(e.message).split('\n')[0]));
     await page.goto(B + '/apps/meal-plan-generator/index.html', { waitUntil: 'load' });
-    await page.waitForTimeout(900);
+    await ready(page);
 
     const set = (id, v) => page.evaluate(([i, x]) => {
       const el = document.getElementById(i);
