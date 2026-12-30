@@ -31,7 +31,9 @@
     'diet-plan-generator':          'AshenWijesingha/Diet-Plan-Generator',
     'diet-plan-calendar-generator': 'AshenWijesingha/Diet-Plan-Calendar-Generator',
     // Written for this portal rather than bundled from a tool of its own.
-    'feeding-schedule-builder':     'GT-Nutri-Life/Meal-Plan-System'
+    'feeding-schedule-builder':     'GT-Nutri-Life/Meal-Plan-System',
+    // Loaded live from its own published site, not copied. See apps/food-plan.
+    'food-plan':                    'GT-Nutri-Life/Food-Plan'
   };
 
   /* Icons are inline SVG path data (24x24 grid, stroke-based) so they render
@@ -47,6 +49,7 @@
     baby:     '<circle cx="12" cy="9" r="5"/><path d="M9 8.5h.01M15 8.5h.01M10 12c1.2 1 2.8 1 4 0"/><path d="M5 21c1.5-3 4-4.5 7-4.5S17.5 18 19 21"/>',
     pulse:    '<path d="M3 12h4l2.5-7 4 14L16 12h5"/>',
     person:   '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5"/>',
+    plate:    '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4.2"/><path d="M12 7.8V12l3 3"/>',
     feed:     '<path d="M9 3h6M10 3v3.5L5.6 15a4 4 0 0 0 3.6 6h5.6a4 4 0 0 0 3.6-6L14 6.5V3"/><path d="M7.5 14h9"/>'
   };
 
@@ -192,6 +195,18 @@
       detail: 'Builds the timed feed chart a ward kitchen works from \u2014 preparation, items, quantity and conditional alternatives per feed \u2014 with flush volumes, a nutrient summary and the fluid total, and exports it as Word or PDF on the practice signature.',
       tags: ['feeding', 'schedule', 'enteral', 'blended', 'semisolid', 'kitchen', 'ward',
              'inpatient', 'bht', 'docx', 'word', 'pdf', 'ngt', 'tube feed']
+    },
+    {
+      id: 'food-plan',
+      name: 'Food Plan Builder',
+      system: 'Food Plan',
+      source: 'food-plan',
+      category: 'planning',
+      path: 'apps/food-plan/index.html',
+      icon: 'plate',
+      summary: 'Food lists with portions and cooking steps, sent to the patient\u2019s phone.',
+      detail: 'Sorts Sri Lankan foods and cooking types into recommended, sometimes and do-not-eat for one patient, with household portions, allergy and condition warnings and daily totals, then sends the plan as a signed private link or QR code. Patients read it on their phone with photos and cooking steps; no patient record is kept.',
+      tags: ['food plan', 'food list', 'portion', 'cooking', 'recipe', 'sri lankan', 'photo', 'whatsapp', 'qr', 'link', 'allergy', 'warning', 'patient handout', 'sinhala']
     },
     {
       id: 'about-dietitian',

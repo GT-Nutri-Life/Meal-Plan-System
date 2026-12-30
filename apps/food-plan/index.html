@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en" data-portal>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Food Plan Builder</title>
+<meta name="author" content="Gayathri Dissanayaka">
+<meta name="description" content="Build a food plan and send it to the patient as a private link.">
+<!-- This page is a doorway, not a copy. The builder, its food list, photos and
+     signing keys live in GT-Nutri-Life/Food-Plan, published beside this portal
+     on the same origin. Patients open that site too, so loading it from there
+     keeps one approved food list: a copy here could drift from what a patient
+     is shown. -->
+<link rel="stylesheet" href="../../../Food-Plan/css/app.css">
+<script src="../../assets/gt-theme-boot.js"></script>
+<script src="../../assets/gt-export-light.js" defer></script>
+<script src="../../assets/gt-draft.js" defer></script>
+<link rel="stylesheet" href="../../assets/tailwind.css">
+<link rel="stylesheet" href="../../assets/gt-theme.css">
+</head>
+<body class="builder">
+<main id="app"><p class="center">Loading the food plan builder…</p></main>
+<noscript><p class="center">Turn on JavaScript in your browser to use this page.</p></noscript>
+<script>
+(function () {
+  function failed() {
+    var p = document.querySelector('#app > .center');
+    if (p) p.textContent = 'The food plan builder did not load. Check your internet connection and open this page again.';
+  }
+  var s = document.createElement('script');
+  s.type = 'module';
+  s.src = '../../../Food-Plan/js/builder.js';
+  s.onerror = failed;
+  document.body.appendChild(s);
+})();
+</script>
+<script src="../../assets/gt-chrome.js" defer></script>
+<script src="../../assets/gt-switcher.js" defer></script>
+</body>
+</html>

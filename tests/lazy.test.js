@@ -36,7 +36,8 @@ const PAGES = [
   ['dpcg',        '/apps/diet-plan-calendar-generator/index.html'],
   ['dpcg-7day',   '/apps/diet-plan-calendar-generator/7day-diet-menu.html'],
   ['about',       '/apps/about-dietitian/index.html'],
-  ['feeding',     '/apps/feeding-schedule-builder/index.html']
+  ['feeding',     '/apps/feeding-schedule-builder/index.html'],
+  ['food-plan',   '/apps/food-plan/index.html']
 ];
 
 /* Stand in for the CDN: define the global the page expects, and record that

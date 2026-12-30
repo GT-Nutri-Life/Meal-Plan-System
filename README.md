@@ -19,6 +19,7 @@ without going back to a menu.
 | Meal Plan Generator — Word export | Plan Generation | `AshenWijesingha/Meal-Plan-Generator` |
 | Diet Plan Generator | Plan Generation | `AshenWijesingha/Diet-Plan-Generator` |
 | Diet Plan Calendar Generator | Plan Generation | `AshenWijesingha/Diet-Plan-Calendar-Generator` |
+| Food Plan Builder | Plan Generation | `GT-Nutri-Life/Food-Plan` (loaded live, not copied) |
 | 7-Day Diet Menu Planner | Menus & Scheduling | `AshenWijesingha/Diet-Plan-Generator` |
 | 7-Day Menu — multiple options | Menus & Scheduling | `AshenWijesingha/Diet-Plan-Calendar-Generator` |
 | Baby Growth & Feeding Plan | Specialist Care | `AshenWijesingha/Meal-Plan-Generator` |
@@ -511,6 +512,22 @@ a single subsystem: `scripts/sync-apps.sh bmi-assessment`.
    && scripts/build-tailwind.js && scripts/verify-registry.js`.
 
 The portal and the switcher both pick it up with no further changes.
+
+### The one that is not a copy
+
+`apps/food-plan/index.html` is a doorway. The builder, food list, photos and
+signing keys stay in `GT-Nutri-Life/Food-Plan`, which GitHub Pages publishes
+beside this portal on the same origin, and the page loads them from
+`/Food-Plan/`. Patients open that site directly, so a copy here could show the
+dietitian a different approved list from the one the patient sees.
+
+Two consequences: it is left out of `scripts/sync-apps.sh`, and it needs the
+sibling site. Served on its own, as the test suite does, the page shows its
+"did not load" message. To try it locally, serve a folder that holds both
+repositories as `Meal-Plan-System` and `Food-Plan`.
+
+It is not wired to the shared clinical record either. Its plans travel in links,
+so nothing that identifies a patient should be prefilled into one.
 
 ## Tests
 
