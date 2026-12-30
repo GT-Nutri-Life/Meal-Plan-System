@@ -297,7 +297,8 @@ module.exports = async function run({ newIsolated, B, reporter }) {
       '/apps/diet-plan-generator/index.html', '/apps/diet-plan-generator/7-day-menu.html',
       '/apps/meal-plan-generator/index.html', '/apps/meal-plan-generator/main.html',
       '/apps/meal-plan-generator/babies.html',
-      '/apps/feeding-schedule-builder/index.html'];
+      '/apps/feeding-schedule-builder/index.html',
+      '/apps/food-plan/index.html'];
     const wrong = [];
     for (const u of PAGES) {
       const html = await page.evaluate((x) => fetch(x).then((res) => res.text()), B + u);

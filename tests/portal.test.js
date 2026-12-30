@@ -21,7 +21,8 @@ const PAGES = [
   ['dpg-7day',                     'apps/diet-plan-generator/7-day-menu.html'],
   ['dpcg',                         'apps/diet-plan-calendar-generator/index.html'],
   ['dpcg-7day',                    'apps/diet-plan-calendar-generator/7day-diet-menu.html'],
-  ['feeding-schedule',             'apps/feeding-schedule-builder/index.html']
+  ['feeding-schedule',             'apps/feeding-schedule-builder/index.html'],
+  ['food-plan',                    'apps/food-plan/index.html']
 ];
 
 const firstLine = (e) => String(e).split('\n')[0].trim();
